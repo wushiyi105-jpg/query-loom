@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "query-loom"
+version = "0.1.0"
+description = "只读数据库分析"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+query-loom = "app.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
