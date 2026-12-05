@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "只读数据库分析"
 requires-python = ">=3.10"
 dependencies = []
+authors = [{name = "大钊"}]
 
 [project.scripts]
 query-loom = "app.cli:main"
