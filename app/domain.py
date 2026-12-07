@@ -296,7 +296,8 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
 
 def run_tool(item: dict[str, Any], tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
     args = args or {}
-    database = resolve_database(item["result"].get("database", ""))
+    result = item.get("result", item)
+    database = resolve_database(result.get("database", ""))
     conn = _connect_readonly(database)
     try:
         if tool == "list_tables":
@@ -336,7 +337,7 @@ def run_tool(item: dict[str, Any], tool: str, args: dict[str, Any] | None = None
             return {"summary": f"{table}.{column} 有 {len(values)} 个样例值", "valid": True, "values": values}
         if tool == "check_sql":
             try:
-                checked = validate_sql(args.get("sql", ""), max_rows=int(item["result"].get("max_rows", 50)))
+                checked = validate_sql(args.get("sql", ""), max_rows=int(result.get("max_rows", 50)))
                 return {
                     "summary": "只读校验通过",
                     "valid": True,
