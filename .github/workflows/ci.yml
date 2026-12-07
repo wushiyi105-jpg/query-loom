@@ -5,6 +5,16 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ruff
+      - run: ruff check app tests scripts
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -17,8 +27,79 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: python -m pip install -e .
-      - name: Unit tests
-        run: python -m unittest discover -s tests -v
-      - name: Demo flow
+        run: python -m pip install -e ".[dev]"
+      - name: Unit and HTTP tests
+        run: python -m pytest -q --junitxml=junit-${{ matrix.python-version }}.xml
+      - name: CLI demo
         run: python -m app.cli demo
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit-${{ matrix.python-version }}
+          path: junit-${{ matrix.python-version }}.xml
+
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: dist/*
+
+  ui-evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m playwright install --with-deps chromium
+      - name: Capture synthetic model evidence
+        run: python scripts/ui_evidence.py --out ui-evidence
+      - name: Validate evidence manifest
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("ui-evidence/manifest.json").read_text(encoding="utf-8"))
+          assert manifest["version"] == "0.2.0"
+          assert manifest["synthetic_model_calls"] >= 8
+          assert manifest["real_model_sent"] is False
+          assert manifest["key_leak"] is False
+          assert manifest["synthetic_key_seen"] is True
+          assert manifest["byok_runs"] >= 8
+          assert manifest["local_runs"] == 0
+          assert manifest["unconfigured"]["explicit_unavailable"] is True
+          assert manifest["scope_reject"]["rejected"] is True
+          assert manifest["main_generate"]["model_generated"] is True
+          assert manifest["judge"]["status"] == "reviewed"
+          assert manifest["judge"]["verdict"] == "usable"
+          assert manifest["observe"]["confirmations"] == 4
+          assert manifest["observe"]["tools"] == ["list_tables", "describe_table", "check_sql", "finish"]
+          assert manifest["observe"]["check_sql_valid"] is False
+          assert manifest["variants_distinct"] is True
+          assert manifest["manual"]["status"] == "manual"
+          assert manifest["manual"]["model_generated"] is False
+          assert manifest["manual"]["export_blocked"] is True
+          assert manifest["drift"]["model_calls_before"] == manifest["drift"]["model_calls_after"]
+          assert manifest["drift"]["pending_status"] == "cancelled"
+          assert manifest["export"]["boundary"]["model_primary_required"] is True
+          assert manifest["export"]["boundary"]["key_material_included"] is False
+          assert manifest["export"]["key_material_included"] is False
+          assert manifest["file_count"] >= 28
+          assert manifest["horizontal_overflow"] is False
+          assert manifest["model_primary"]["generated_sql_executed"] is True
+          print("evidence-ok", manifest["synthetic_model_calls"], manifest["file_count"])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-evidence
+          path: ui-evidence/

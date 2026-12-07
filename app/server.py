@@ -1,146 +1,234 @@
+"""HTTP workbench for Query Loom."""
+
+from __future__ import annotations
+
 import argparse
-import html
 import json
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import domain
-from .store import Store
+from . import VERSION, ai, domain, ui
+from .store import BudgetError, ConflictError, Store
 
-STORE = None
-
-
-def esc(value):
-    return html.escape(str(value), quote=True)
-
-
-def render_field(field):
-    name = esc(field["name"])
-    label = esc(field["label"])
-    required = " required" if field.get("required") else ""
-    placeholder = esc(field.get("placeholder", ""))
-    if field.get("type") == "textarea":
-        control = f'<textarea name="{name}" rows="5" placeholder="{placeholder}"{required}></textarea>'
-    elif field.get("type") == "select":
-        opts = "".join(f'<option value="{esc(o)}">{esc(o)}</option>' for o in field.get("options", []))
-        control = f'<select name="{name}"{required}>{opts}</select>'
-    else:
-        control = f'<input name="{name}" type="{esc(field.get("type", "text"))}" placeholder="{placeholder}"{required}>'
-    return f'<label>{label}{control}</label>'
-
-
-def layout(title, body):
-    return f'''<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{esc(title)}</title>
-<style>
-body{{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;max-width:980px;margin:32px auto;padding:0 18px;color:#1f2937;background:#f8fafc}}
-h1{{font-size:28px;margin-bottom:4px}} .tag{{color:#64748b;margin-bottom:24px}}
-.card{{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px;margin:16px 0;box-shadow:0 4px 14px #0f172a0a}}
-label{{display:block;margin:10px 0;font-weight:600}} input,textarea,select{{display:block;width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit}}
-button{{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:10px 16px;margin:8px 8px 0 0;cursor:pointer}}
-button.secondary{{background:#475569}} a{{color:#2563eb}} pre{{white-space:pre-wrap;word-break:break-word;background:#0f172a;color:#e2e8f0;padding:14px;border-radius:10px;overflow:auto}}
-.status{{display:inline-block;padding:2px 8px;border-radius:999px;background:#dbeafe;color:#1d4ed8;font-size:12px}}
-</style></head><body><h1>{esc(domain.TITLE)}</h1><div class="tag">{esc(domain.TAGLINE)}</div>{body}</body></html>'''
-
-
-def index_page():
-    fields = "".join(render_field(f) for f in domain.FIELDS)
-    records = STORE.list(domain.KIND)
-    items = "".join(
-        f'<li><a href="/record/{esc(r["id"])}">{esc(r["result"].get("summary", r["id"]))}</a> '
-        f'<span class="status">{esc(r["result"].get("status", "saved"))}</span></li>'
-        for r in records
-    ) or "<li>暂无记录</li>"
-    return layout(domain.TITLE, f'''
-<div class="card"><h2>新建</h2><form method="post" action="/create">{fields}<button type="submit">创建并保存</button></form></div>
-<div class="card"><h2>已保存记录</h2><ul>{items}</ul></div>''')
-
-
-def record_page(record):
-    actions = "".join(
-        f'<form method="post" action="/record/{esc(record["id"])}/act">'
-        f'<input type="hidden" name="action" value="{esc(a["value"])}">'
-        f'<label>备注 / 输入<textarea name="note" rows="3"></textarea></label>'
-        f'<button type="submit">{esc(a["label"])}</button></form>'
-        for a in domain.ACTIONS
-    )
-    return layout(domain.TITLE, f'''
-<div class="card"><a href="/">← 返回</a><h2>记录 {esc(record["id"])}</h2>
-<p><span class="status">{esc(record["result"].get("status", "saved"))}</span></p>
-<h3>业务对象</h3><pre>{esc(json.dumps(record["payload"], ensure_ascii=False, indent=2))}</pre>
-<h3>当前结果</h3><pre>{esc(json.dumps(record["result"], ensure_ascii=False, indent=2))}</pre>
-<h3>操作</h3>{actions}</div>''')
+STORE: Store | None = None
+ID = r"([a-f0-9]{12})"
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, code, body):
-        data = body.encode("utf-8")
+    server_version = "QueryLoom/0.2"
+
+    def _headers(self, code: int, content_type: str, length: int) -> None:
         self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+
+    def _html(self, code: int, body: str) -> None:
+        data = body.encode("utf-8")
+        self._headers(code, "text/html; charset=utf-8", len(data))
+        self.wfile.write(data)
+
+    def _json(self, code: int, value: object) -> None:
+        data = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        self._headers(code, "application/json; charset=utf-8", len(data))
+        self.wfile.write(data)
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _read_form(self) -> dict[str, str]:
+        length = min(int(self.headers.get("Content-Length", "0")), 1_000_000)
+        raw = self.rfile.read(length).decode("utf-8", "replace")
+        return {key: values[-1] for key, values in parse_qs(raw, keep_blank_values=True).items()}
+
+    def _store(self) -> Store:
+        if STORE is None:
+            raise RuntimeError("store not initialized")
+        return STORE
+
+    def _export(self, record_id: str) -> None:
+        store = self._store()
+        record = store.get(record_id)
+        if not record:
+            return self._html(404, ui.error_page("任务不存在", 404))
+        result = record["result"]
+        if not result.get("model_generated") or result.get("status") != "reviewed":
+            return self._html(409, ui.error_page("只有模型生成且判断可用的分析才能导出", 409))
+        payload = {
+            "version": VERSION,
+            "task": {
+                "id": record["id"],
+                "created_at": record["created_at"],
+                "updated_at": record["updated_at"],
+                "record_version": record["version"],
+                "payload": record["payload"],
+                "result": record["result"],
+            },
+            "runs": store.list_runs(record["id"]),
+            "boundary": {
+                "model_primary_required": True,
+                "manual_not_ai": True,
+                "read_only_required": True,
+                "root_scope_required": True,
+                "query_timeout_seconds": domain.QUERY_TIMEOUT_SECONDS,
+                "row_cap": domain.MAX_ROWS,
+                "model_gate_required": True,
+                "confirmation_required": True,
+                "key_material_included": False,
+            },
+        }
+        data = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="query-loom-{record["id"]}.json"')
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_form(self):
-        length = min(int(self.headers.get("Content-Length", "0")), 1_000_000)
-        raw = self.rfile.read(length).decode("utf-8")
-        return {k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()}
-
-    def do_GET(self):
-        path = urlparse(self.path).path
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        store = self._store()
         if path == "/":
-            return self._send(200, index_page())
+            return self._html(200, ui.index_page())
+        if path == "/app":
+            return self._html(200, ui.dashboard_page(store))
+        if path == "/app/tasks":
+            return self._html(200, ui.tasks_page(store))
+        if path == "/app/tasks/new":
+            return self._html(200, ui.new_task_page())
+        if path == "/app/ai":
+            return self._html(200, ui.ai_page(store))
+        if path == "/app/settings/ai":
+            message = "设置已保存。" if parse_qs(parsed.query).get("saved") else ""
+            return self._html(200, ui.settings_page(store.settings(), message))
+        if path == "/help":
+            return self._html(200, ui.help_page())
+        if path == "/api/health":
+            settings = store.settings()
+            return self._json(200, {
+                "status": "ok",
+                "version": VERSION,
+                "model_mode": "byok",
+                "model_configured": bool(settings.get("has_key")),
+                "model_base_url": settings.get("base_url"),
+                "model_name": settings.get("model_name"),
+            })
         if path == "/api/records":
-            data = json.dumps(STORE.list(domain.KIND), ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            return self.wfile.write(data)
-        match = re.fullmatch(r"/record/([a-f0-9]+)", path)
+            return self._json(200, {"records": store.list(domain.KIND)})
+        match = re.fullmatch(r"/app/tasks/" + ID, path)
         if match:
-            record = STORE.get(match.group(1))
-            if record:
-                return self._send(200, record_page(record))
-        return self._send(404, layout("未找到", "<div class=card>记录不存在。</div>"))
+            record = store.get(match.group(1))
+            if not record:
+                return self._html(404, ui.error_page("任务不存在", 404))
+            return self._html(200, ui.task_page(record, store.list_runs(record["id"])))
+        match = re.fullmatch(r"/app/tasks/" + ID + r"/export", path)
+        if match:
+            return self._export(match.group(1))
+        match = re.fullmatch(r"/app/ai/runs/" + ID, path)
+        if match:
+            run = store.get_run(match.group(1))
+            if not run:
+                return self._html(404, ui.error_page("运行记录不存在", 404))
+            return self._html(200, ui.run_page(run))
+        match = re.fullmatch(r"/app/ai/pending/" + ID, path)
+        if match:
+            pending = store.get_pending(match.group(1))
+            if not pending:
+                return self._html(404, ui.error_page("待确认请求不存在", 404))
+            if pending["status"] != "pending":
+                return self._html(409, ui.error_page(f"待确认请求状态为 {pending['status']}，不能再次发送", 409))
+            return self._html(200, ui.pending_page(pending))
+        return self._html(404, ui.error_page("页面不存在", 404))
 
-    def do_POST(self):
+    def do_POST(self) -> None:
         path = urlparse(self.path).path
+        store = self._store()
         form = self._read_form()
         try:
-            if path == "/create":
-                result = domain.create(form, existing=STORE.list(domain.KIND))
-                STORE.save(domain.KIND, form, result)
-                return self._send(303, "")
-            match = re.fullmatch(r"/record/([a-f0-9]+)/act", path)
+            if path == "/app/tasks/create":
+                result = domain.create_task(form)
+                record = store.save(domain.KIND, form, result)
+                return self._redirect(f"/app/tasks/{record['id']}")
+            if path == "/app/tasks/manual":
+                result = domain.create_manual(form)
+                record = store.save(domain.KIND, form, result)
+                return self._redirect(f"/app/tasks/{record['id']}")
+            if path == "/app/settings/ai":
+                store.save_settings(form, form.get("api_key"))
+                return self._redirect("/app/settings/ai?saved=1")
+            if path == "/app/settings/ai/clear":
+                store.clear_api_key()
+                return self._redirect("/app/settings/ai?saved=1")
+            match = re.fullmatch(r"/app/tasks/" + ID + r"/ai/(generate|judge|explain|observe)", path)
             if match:
-                record = STORE.get(match.group(1))
+                record = store.get(match.group(1))
                 if not record:
-                    raise ValueError("记录不存在")
-                action = form.get("action", "")
-                result = domain.act(record, action, form)
-                STORE.update_result(record["id"], result)
-                return self._send(303, "")
-        except ValueError as exc:
-            return self._send(400, layout(domain.TITLE, f'<div class="card"><p>输入无效：{esc(exc)}</p><a href="/">返回</a></div>'))
-        return self._send(404, layout("未找到", "<div class=card>路径不存在。</div>"))
+                    raise ValueError("任务不存在")
+                result = ai.preview(store, record, match.group(2), form)
+                return self._redirect(f"/app/ai/pending/{result['pending']['id']}")
+            match = re.fullmatch(r"/app/ai/pending/" + ID + r"/confirm", path)
+            if match:
+                pending = store.get_pending(match.group(1))
+                if not pending:
+                    raise ValueError("待确认请求不存在")
+                record = store.get(pending["record_id"])
+                if not record:
+                    raise ValueError("任务不存在")
+                outcome = ai.confirm(store, match.group(1), record)
+                if outcome["kind"] == "pending":
+                    return self._redirect(f"/app/ai/pending/{outcome['pending']['id']}")
+                return self._redirect(f"/app/ai/runs/{outcome['run']['id']}")
+            match = re.fullmatch(r"/app/ai/pending/" + ID + r"/cancel", path)
+            if match:
+                pending = store.get_pending(match.group(1))
+                if not pending:
+                    raise ValueError("待确认请求不存在")
+                store.cancel_pending(match.group(1))
+                return self._redirect(f"/app/tasks/{pending['record_id']}")
+        except ConflictError as exc:
+            message = str(exc)
+            code = 409 if "配置已变化" in message or "记录已变化" in message or "已被处理" in message else 409
+            return self._html(code, ui.error_page(message, code))
+        except BudgetError as exc:
+            return self._html(429, ui.error_page(str(exc), 429))
+        except (ai.AIError, ValueError) as exc:
+            return self._html(400, ui.error_page(str(exc), 400))
+        except Exception:
+            return self._html(500, ui.error_page("请求处理失败，请查看任务与 AI 记录后重试", 500))
+        return self._html(404, ui.error_page("路径不存在", 404))
 
     def log_message(self, fmt, *args):
         return
 
 
-def main(argv=None):
+def make_server(port: int = 0, db: str | None = None) -> ThreadingHTTPServer:
     global STORE
-    parser = argparse.ArgumentParser()
+    STORE = Store(db)
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=domain.TITLE)
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--db", default=None)
     args = parser.parse_args(argv)
-    STORE = Store(args.db)
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
-    print(f"{domain.TITLE} running at http://127.0.0.1:{args.port}")
-    server.serve_forever()
+    server = make_server(args.port, args.db)
+    print(f"{domain.TITLE} {VERSION} running at http://127.0.0.1:{server.server_address[1]}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

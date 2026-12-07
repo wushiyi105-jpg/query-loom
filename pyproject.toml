@@ -4,11 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "query-loom"
-version = "0.1.0"
-description = "只读数据库分析"
+version = "0.2.0"
+description = "模型起草、只读执行的 SQLite 查询分析工作台"
 requires-python = ">=3.10"
-dependencies = []
-authors = [{name = "大钊"}]
+dependencies = ["cryptography>=41"]
+authors = [{name = "shiyi"}]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6", "playwright>=1.44", "build>=1.2"]
 
 [project.scripts]
 query-loom = "app.cli:main"
