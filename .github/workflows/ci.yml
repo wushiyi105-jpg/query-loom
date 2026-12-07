@@ -46,7 +46,7 @@ jobs:
               for case in root.iter("testcase"):
                   for child in case:
                       if child.tag in {"failure", "error"}:
-                          message = (child.text or child.get("message") or "")[:900].replace("%", "%25").replace("\n", " ")
+                          message = (child.text or child.get("message") or "")[-1800:].replace("%", "%25").replace("\n", " ")
                           print(f"::error title={case.get('classname', '')}.{case.get('name', '')}::{message}")
           PY
       - name: CLI demo
