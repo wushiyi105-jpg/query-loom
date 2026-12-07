@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import domain, server
-from app.store import Store
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -108,7 +107,7 @@ class QueryLoomWebTest(unittest.TestCase):
         result = dict(record["result"])
         result.update({"status": "reviewed", "model_generated": True, "columns": ["a"], "rows": [[1]], "row_count": 1})
         server.STORE.update_result(rid, result)
-        status, headers, body = self.request(f"/app/tasks/{rid}/export")
+        status, _headers, body = self.request(f"/app/tasks/{rid}/export")
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertTrue(payload["boundary"]["model_gate_required"])

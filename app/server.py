@@ -195,14 +195,12 @@ class Handler(BaseHTTPRequestHandler):
                 store.cancel_pending(match.group(1))
                 return self._redirect(f"/app/tasks/{pending['record_id']}")
         except ConflictError as exc:
-            message = str(exc)
-            code = 409 if "配置已变化" in message or "记录已变化" in message or "已被处理" in message else 409
-            return self._html(code, ui.error_page(message, code))
+            return self._html(409, ui.error_page(str(exc), 409))
         except BudgetError as exc:
             return self._html(429, ui.error_page(str(exc), 429))
         except (ai.AIError, ValueError) as exc:
             return self._html(400, ui.error_page(str(exc), 400))
-        except Exception:
+        except Exception:  # noqa: BLE001 - never expose a traceback to the browser
             return self._html(500, ui.error_page("请求处理失败，请查看任务与 AI 记录后重试", 500))
         return self._html(404, ui.error_page("路径不存在", 404))
 

@@ -30,6 +30,25 @@ jobs:
         run: python -m pip install -e ".[dev]"
       - name: Unit and HTTP tests
         run: python -m pytest -q --junitxml=junit-${{ matrix.python-version }}.xml
+      - name: Report test failure annotations
+        if: failure()
+        run: |
+          python - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          for path in glob.glob("junit-*.xml"):
+              try:
+                  root = ET.parse(path).getroot()
+              except Exception as exc:
+                  print(f"::error title=junit-parse::{path}: {exc}"[:900])
+                  continue
+              print(f"::error title=junit-summary::{path}: tests={root.get('tests')} failures={root.get('failures')} errors={root.get('errors')}")
+              for case in root.iter("testcase"):
+                  for child in case:
+                      if child.tag in {"failure", "error"}:
+                          message = (child.text or child.get("message") or "")[:900].replace("%", "%25").replace("\n", " ")
+                          print(f"::error title={case.get('classname', '')}.{case.get('name', '')}::{message}")
+          PY
       - name: CLI demo
         run: python -m app.cli demo
       - uses: actions/upload-artifact@v4
@@ -63,7 +82,19 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: python -m playwright install --with-deps chromium
       - name: Capture synthetic model evidence
-        run: python scripts/ui_evidence.py --out ui-evidence
+        run: |
+          set -o pipefail
+          python scripts/ui_evidence.py --out ui-evidence 2>&1 | tee ui-evidence.log
+      - name: Report evidence failure annotations
+        if: failure()
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          path = Path("ui-evidence.log")
+          if path.exists():
+              for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]:
+                  print(f"::error title=ui-evidence::{line[:900].replace('%', '%25')}")
+          PY
       - name: Validate evidence manifest
         run: |
           python - <<'PY'
@@ -100,6 +131,9 @@ jobs:
           print("evidence-ok", manifest["synthetic_model_calls"], manifest["file_count"])
           PY
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: ui-evidence
-          path: ui-evidence/
+          path: |
+            ui-evidence/
+            ui-evidence.log

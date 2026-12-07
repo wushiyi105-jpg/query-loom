@@ -151,7 +151,7 @@ def tasks_page(store) -> str:
 def new_task_page() -> str:
     return layout(
         "新建分析",
-        f'''<h1>新建分析</h1><p class="lead">默认走模型：你描述业务问题，模型根据真实表结构起草 SQL。手工 SQL 仅作为明确标注的备用入口。</p>
+        '''<h1>新建分析</h1><p class="lead">默认走模型：你描述业务问题，模型根据真实表结构起草 SQL。手工 SQL 仅作为明确标注的备用入口。</p>
 <div class="two"><div class="card"><h2>模型分析</h2>
 <div class="notice">这是核心路径。点击生成后会先进入确认页，展示将发送的数据库结构与问题，确认后才调用模型。</div>
 <form method="post" action="/app/tasks/create">

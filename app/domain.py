@@ -27,7 +27,7 @@ MAX_SCHEMA_COLUMNS = 40
 
 FORBIDDEN = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|ATTACH|DETACH|PRAGMA|VACUUM|CREATE|REINDEX|ANALYZE|TRIGGER)\b",
-    re.I,
+    re.IGNORECASE,
 )
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 TABLE_ALLOWED = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -85,11 +85,11 @@ def validate_sql(value: str, *, max_rows: int = MAX_ROWS) -> str:
         raise ValueError("只允许单条 SQL，不能包含分号")
     if "--" in text or "/*" in text:
         raise ValueError("SQL 不能包含注释")
-    if not re.match(r"^(SELECT|WITH)\b", text, re.I):
+    if not re.match(r"^(SELECT|WITH)\b", text, re.IGNORECASE):
         raise ValueError("只允许 SELECT/WITH 只读查询")
     if FORBIDDEN.search(text):
         raise ValueError("只读模式禁止写操作或管理语句")
-    if re.search(r"\bsqlite_[A-Za-z0-9_]*", text, re.I):
+    if re.search(r"\bsqlite_[A-Za-z0-9_]*", text, re.IGNORECASE):
         raise ValueError("不允许访问 SQLite 系统表")
     if not (1 <= int(max_rows) <= MAX_ROWS):
         raise ValueError(f"返回行数必须在 1–{MAX_ROWS} 之间")
@@ -388,3 +388,4 @@ def demo() -> dict[str, Any]:
         "assumptions": ["amount 为订单金额", "status 为订单状态"],
     }
     return {"database": str(path), "task": task, "generated": apply_generated(task, output, generated_by_model="demo-model")}
+

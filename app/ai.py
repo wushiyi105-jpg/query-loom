@@ -229,20 +229,17 @@ def parse_output(capability: str, text: str) -> dict[str, Any]:
 def _validate_capability(item: dict[str, Any], capability: str) -> None:
     status = item["result"].get("status")
     model_generated = bool(item["result"].get("model_generated"))
-    if capability == "generate":
-        if status not in {"draft", "needs_work", "generated", "reviewed"}:
-            raise AIError("当前状态不能生成查询")
+    if capability == "generate" and status not in {"draft", "needs_work", "generated", "reviewed"}:
+        raise AIError("当前状态不能生成查询")
     if capability == "judge":
         if not model_generated:
             raise AIError("手工 SQL 不进入模型判断")
         if status not in {"generated", "needs_work"}:
             raise AIError("先让模型生成并执行查询，再判断结果")
-    if capability == "explain":
-        if status in {"draft", "archived"}:
-            raise AIError("草稿不能解释，先生成查询")
-    if capability == "observe":
-        if status in {"draft", "archived"}:
-            raise AIError("草稿不能观察数据库，先生成查询")
+    if capability == "explain" and status in {"draft", "archived"}:
+        raise AIError("草稿不能解释，先生成查询")
+    if capability == "observe" and status in {"draft", "archived"}:
+        raise AIError("草稿不能观察数据库，先生成查询")
     if capability not in CAP_LABELS:
         raise AIError("未知模型能力")
 

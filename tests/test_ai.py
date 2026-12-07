@@ -168,7 +168,7 @@ class QueryLoomAITest(unittest.TestCase):
     def test_judge_explain_and_observe_flow(self):
         record = self._task()
         self._run(record, "generate")
-        judged = self._run(self.store.get(record["id"]), "judge")
+        self._run(self.store.get(record["id"]), "judge")
         self.assertEqual(self.store.get(record["id"])["result"]["status"], "reviewed")
         explained = self._run(self.store.get(record["id"]), "explain")
         self.assertEqual(explained["kind"], "run")
